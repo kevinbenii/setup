@@ -29,36 +29,32 @@ const storage = multer.diskStorage({
 
 const upload = multer({ storage: storage });
 
-//testdb is name of database, it will automatically make it
+// Connect to the K·AI database (connection string is in .env)
 mongoose
   .connect(process.env.MONGODB_URI)
-  .then(() => console.log("Connected to mongodb..."))
-  .catch((err) => console.error("could not connect ot mongodb...", err));
+  .then(() => {
+    console.log("Connected to mongodb...");
+    addStarterTools();
+  })
+  .catch((err) => console.error("could not connect to mongodb...", err));
 
-const schema = new mongoose.Schema({
+// What a tool looks like in the database (every tool has a picture)
+const toolSchema = new mongoose.Schema({
   name: String,
+  category: String,
+  description: String,
+  price: String,
+  platform: String,
+  link: String,
+  img_name: String
 });
 
-// Save a test message (errors won't crash the server)
-async function createMessage() {
-  try {
-    const result = await message.save();
-    console.log(result);
-  } catch (err) {
-    console.error("could not save message...", err.message);
-  }
-}
+// Tool model (saved in the "tools" collection)
+const Tool = mongoose.model("Tool", toolSchema);
 
-//this creates a Message class in our app
-const Message = mongoose.model("Message", schema);
-const message = new Message({
-  name: "Hello World",
-});
-
-// K·AI tools
-const tools = [
+// Starter K·AI tools (their pictures are in public/images)
+const starterTools = [
   {
-    _id: 1,
     name: "Study",
     category: "Education and Research",
     description: "Turns notes into a study guide.",
@@ -68,7 +64,6 @@ const tools = [
     img_name: "images/study.png"
   },
   {
-    _id: 2,
     name: "Code Fixer",
     category: "Coding and Technology",
     description: "Checks your code.",
@@ -78,7 +73,6 @@ const tools = [
     img_name: "images/codefixer.png"
   },
   {
-    _id: 3,
     name: "Task",
     category: "Business and Productivity",
     description: "Creates and organizes daily tasks.",
@@ -88,7 +82,6 @@ const tools = [
     img_name: "images/task.jpg"
   },
   {
-    _id: 4,
     name: "Write",
     category: "Writing and Creativity",
     description: "Helps you write.",
@@ -98,7 +91,6 @@ const tools = [
     img_name: "images/write.png"
   },
   {
-    _id: 5,
     name: "Practice",
     category: "Education and Research",
     description: "Makes quizzes for you.",
@@ -108,7 +100,6 @@ const tools = [
     img_name: "images/practice.jpg"
   },
   {
-    _id: 6,
     name: "Debugger",
     category: "Coding and Technology",
     description: "Finds bugs in your code.",
@@ -118,7 +109,6 @@ const tools = [
     img_name: "images/debugger.png"
   },
   {
-    _id: 7,
     name: "Report",
     category: "Business and Productivity",
     description: "Writes reports for you.",
@@ -128,7 +118,6 @@ const tools = [
     img_name: "images/report.png"
   },
   {
-    _id: 8,
     name: "Creation",
     category: "Writing and Creativity",
     description: "Generates images and videos for you.",
@@ -139,13 +128,31 @@ const tools = [
   }
 ];
 
+// Put the starter tools in the database the first time only
+const addStarterTools = async () => {
+  try {
+    const count = await Tool.countDocuments();
+    if (count === 0) {
+      await Tool.insertMany(starterTools);
+      console.log("Added the starter tools...");
+    }
+  } catch (err) {
+    console.error("could not add the starter tools...", err.message);
+  }
+};
+
 app.get("/api/hello", (req, res) => {
   res.json({ message: "Hello World", project: "K-AI" });
 });
 
-// All tools
-app.get("/api/tools", (req, res) => {
-  res.json(tools);
+// All tools (from the database)
+app.get("/api/tools", async (req, res) => {
+  try {
+    const tools = await Tool.find();
+    res.send(tools);
+  } catch (err) {
+    res.status(500).send("Sorry, the tools could not be loaded.");
+  }
 });
 
 // Category page for each category
@@ -156,8 +163,8 @@ const categoryLinks = {
   "Writing and Creativity": "/writing"
 };
 
-// Add a new tool
-app.post("/api/tools", upload.single("img"), (req, res) => {
+// Add a new tool (saved in the database)
+app.post("/api/tools", upload.single("img"), async (req, res) => {
   const result = validateTool(req.body);
 
   if (result.error) {
@@ -170,8 +177,7 @@ app.post("/api/tools", upload.single("img"), (req, res) => {
     return;
   }
 
-  const tool = {
-    _id: Math.max(0, ...tools.map((t) => t._id)) + 1,
+  const tool = new Tool({
     name: req.body.name.trim(),
     category: req.body.category,
     description: req.body.description.trim(),
@@ -179,17 +185,19 @@ app.post("/api/tools", upload.single("img"), (req, res) => {
     platform: req.body.platform.trim(),
     link: categoryLinks[req.body.category],
     img_name: "images/" + req.file.filename
-  };
+  });
 
-  tools.push(tool);
-  res.status(200).send(tool);
+  try {
+    const newTool = await tool.save();
+    res.status(200).send(newTool);
+  } catch (err) {
+    res.status(500).send("Sorry, the tool could not be saved.");
+  }
 });
 
-// Edit a tool (new image is optional)
-app.put("/api/tools/:id", upload.single("img"), (req, res) => {
-  const tool = tools.find((t) => t._id === parseInt(req.params.id));
-
-  if (!tool) {
+// Edit a tool in the database (new image is optional)
+app.put("/api/tools/:id", upload.single("img"), async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
     res.status(404).send("The tool with that id was not found.");
     return;
   }
@@ -201,35 +209,54 @@ app.put("/api/tools/:id", upload.single("img"), (req, res) => {
     return;
   }
 
-  // New category means a new category page link
-  if (tool.category !== req.body.category) {
-    tool.link = categoryLinks[req.body.category];
-  }
+  const fieldsToUpdate = {
+    name: req.body.name.trim(),
+    category: req.body.category,
+    description: req.body.description.trim(),
+    price: req.body.price.trim(),
+    platform: req.body.platform.trim(),
+    link: categoryLinks[req.body.category]
+  };
 
-  tool.name = req.body.name.trim();
-  tool.category = req.body.category;
-  tool.description = req.body.description.trim();
-  tool.price = req.body.price.trim();
-  tool.platform = req.body.platform.trim();
-
+  // Only change the picture if a new one was sent
   if (req.file) {
-    tool.img_name = "images/" + req.file.filename;
+    fieldsToUpdate.img_name = "images/" + req.file.filename;
   }
 
-  res.status(200).send(tool);
+  try {
+    // new: true sends back the tool after the changes
+    const tool = await Tool.findByIdAndUpdate(req.params.id, fieldsToUpdate, { new: true });
+
+    if (!tool) {
+      res.status(404).send("The tool with that id was not found.");
+      return;
+    }
+
+    res.status(200).send(tool);
+  } catch (err) {
+    res.status(500).send("Sorry, the tool could not be updated.");
+  }
 });
 
-// Delete a tool
-app.delete("/api/tools/:id", (req, res) => {
-  const tool = tools.find((t) => t._id === parseInt(req.params.id));
-
-  if (!tool) {
+// Delete a tool from the database
+app.delete("/api/tools/:id", async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
     res.status(404).send("The tool with that id was not found.");
     return;
   }
 
-  tools.splice(tools.indexOf(tool), 1);
-  res.status(200).send(tool);
+  try {
+    const tool = await Tool.findByIdAndDelete(req.params.id);
+
+    if (!tool) {
+      res.status(404).send("The tool with that id was not found.");
+      return;
+    }
+
+    res.status(200).send(tool);
+  } catch (err) {
+    res.status(500).send("Sorry, the tool could not be deleted.");
+  }
 });
 
 // Rules for a tool (the React form uses the same rules)
@@ -245,8 +272,6 @@ const validateTool = (tool) => {
 
   return schema.validate(tool);
 };
-
-createMessage();
 
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
